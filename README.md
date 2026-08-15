@@ -49,3 +49,12 @@ iptables -A INPUT -p tcp --syn -m recent --name do_stealth --set -j DROP
 
 # 4. Catch-all Drop (Enforce absolute stealth for UDP/ICMP and unknown traffic)
 iptables -A INPUT -j DROP
+```
+
+## Project Status & Disclaimer
+
+**[WIP] Proof of Concept Phase**
+
+The core `iptables` logic outlined above represents the architectural foundation. A fully automated, dynamic self-discovery Bash script (`do-stealth.sh`) is currently under development and pending sandbox validation. 
+
+*Warning: This architecture is highly aggressive. Do not deploy these raw rules directly into production or remote environments without manual validation and a fallback mechanism, as it may result in permanent lockouts.*

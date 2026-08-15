@@ -68,8 +68,8 @@ If a legitimate IP accidentally triggers the trap, you can manually remove it fr
 
 ```bash
 echo -<IP_ADDRESS> > /proc/net/xt_recent/do_stealth
-```
 # Example: echo -192.168.1.100 > /proc/net/xt_recent/do_stealth
+```
 
 **3. Flush the Entire Blacklist**
 To clear all trapped IPs from memory instantly:

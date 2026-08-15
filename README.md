@@ -51,15 +51,6 @@ iptables -A INPUT -p tcp --syn -m recent --name do_stealth --set -j DROP
 iptables -A INPUT -j DROP
 ```
 
-## Project Status & Disclaimer
-
-**[WIP] Proof of Concept Phase**
-
-The core `iptables` logic outlined above represents the architectural foundation. A fully automated, dynamic self-discovery Bash script (`do-stealth.sh`) is currently under development and pending sandbox validation. 
-
-*Warning: This architecture is highly aggressive. Do not deploy these raw rules directly into production or remote environments without manual validation and a fallback mechanism, as it may result in permanent lockouts.*
-
-
 ## Operations & Troubleshooting
 
 Do-Stealth uses the kernel's `xt_recent` module to track and block malicious IPs in memory. You can monitor and interact with this trap mechanism directly via the `/proc` filesystem. 
@@ -70,15 +61,31 @@ Do-Stealth uses the kernel's `xt_recent` module to track and block malicious IPs
 Check the current blacklist, including the trapped IPs and their packet hit counts:
 ```bash
 cat /proc/net/xt_recent/do_stealth
+```
 
 **2. Remove a Specific IP (Unban)**
 If a legitimate IP accidentally triggers the trap, you can manually remove it from the blacklist:
 
+```bash
 echo -<IP_ADDRESS> > /proc/net/xt_recent/do_stealth
+```
 # Example: echo -192.168.1.100 > /proc/net/xt_recent/do_stealth
 
 **3. Flush the Entire Blacklist**
 To clear all trapped IPs from memory instantly:
 
+```bash
 echo / > /proc/net/xt_recent/do_stealth
 ```
+
+
+## Project Status & Disclaimer
+
+**[WIP] Proof of Concept Phase**
+
+The core `iptables` logic outlined above represents the architectural foundation. A fully automated, dynamic self-discovery Bash script (`do-stealth.sh`) is currently under development and pending sandbox validation. 
+
+*Warning: This architecture is highly aggressive. Do not deploy these raw rules directly into production or remote environments without manual validation and a fallback mechanism, as it may result in permanent lockouts.*
+
+
+

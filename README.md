@@ -1,91 +1,132 @@
-# Do-Stealth: A lightweight, One-Way Transparent Zero-Trust Kernel Trap
+# Do-Stealth v2: A Lightweight, One-Way Transparent Zero-Trust Kernel Trap
 
-**Do-Stealth** is a lightweight, kernel-level defense architecture designed to silently neutralize network scanning and lateral movement without relying on user-space daemons. 
+**Do-Stealth** is a lightweight, kernel-level defense architecture powered by **Linux `nftables`**. It turns your Linux host (and optionally its Docker container edge) into a stealth blackbox that silently traps and bans unauthorized network scanners in kernel space—without user-space daemons, log parsers, or touching your existing firewall tables.
 
-Traditional boundary defenses rely heavily on static IP-segment trust models or reactive log-parsing tools (like fail2ban). Do-Stealth abandons this paradigm. By leveraging the Linux Netfilter `recent` module, it turns the entire host operating system into a "stealth blackbox" that only responds to dynamically whitelisted business ports, instantly trapping and dropping unsolicited TCP SYN probes at the lowest level of the network stack.
+> [!NOTE]
+> **What's New in v2.0 (Migrated from `iptables`/`xt_recent` to `nftables`)**
+> - **Unified IPv4 + IPv6** protection via a single `inet` table (with RFC-compliant IPv6 NDP/PMTUD passthrough).
+> - **No 100-IP limit**: Replaces legacy `xt_recent` (default 100-IP cap) with `nftables` O(1) dynamic timeout sets (`size 65535` by default).
+> - **Non-destructive & atomic**: Operates exclusively inside `table inet do_stealth`. Never flushes existing UFW/firewalld/Docker/Tailscale rules, and disables cleanly with a single `nft delete table`.
+> - **5-layer Anti-Lockout protection**: Semi-auto `init` discovery, pre-flight SSH port guard, `nft -c -f` kernel dry-run check, SIGHUP-proof rollback watchdog (`systemd-run` / `setsid`), and explicit boot persistence (`persist`).
+> - **Safe Docker linkage**: Synchronizes the blacklist into `hook forward` (`policy accept`) without breaking container networking or crashing on non-Docker hosts.
+
+---
 
 ## Core Philosophy
 
 1. **Protocol Stack Dimensional Reduction**
-   Unlike user-space IDS/IPS that consume CPU cycles to parse logs or match payload signatures, Do-Stealth operates entirely in kernel-space. Unsolicited TCP SYN packets are dropped in the `INPUT` chain before a socket is even allocated or a 3-way handshake is attempted. It saves system resources by destroying malicious traffic at the perimeter.
+   Unlike user-space IDS/IPS tools (e.g., `fail2ban`) that spend CPU parsing log files after handshakes occur, Do-Stealth operates entirely in Netfilter kernel space. Unsolicited TCP SYN packets hitting non-business ports are dropped before a socket or 3-way handshake is allocated.
 
 2. **Mathematical Asymmetric Defense**
-   In a 65,535-port landscape, commercial scanners (e.g., Nessus, Nmap) typically probe well-known low ports first. Do-Stealth arms all non-business ports as tripwires. A scanner's first misstep triggers an instant kernel-level IP ban (e.g., 1 hour), rendering all subsequent probes against the host mathematically impossible.
+   Across 65,535 TCP ports, scanners (Nmap, Masscan, Nessus, internet bots) inevitably probe closed ports first. Do-Stealth arms every non-whitelisted port as a tripwire. A scanner's first misstep triggers an instant kernel-level IP ban (e.g., 1 hour, auto-refreshed on every retry), hiding even legitimate public ports (such as a custom SSH port) from subsequent probes.
 
-3. **Zero-Trust Self-Adaptation**
-   Static hardcoding leads to self-inflicted lockouts. Do-Stealth dynamically reads the system state (`ss` to find listening ports, `ip route` for gateways) to auto-generate the whitelist. It blindly distrusts the local subnet, perfectly mitigating internal compliance scanning friction and unauthorized lateral movement without alerting the security scanners (returning absolute silence rather than RST).
+3. **One-Way Transparency**
+   Because `ct state established,related` is evaluated first, the host can freely initiate outbound connections, monitoring probes, package updates, and pings while remaining invisible to unauthorized inbound scans.
 
-4. **One-Way Transparency**
-   By relying on `ESTABLISHED, RELATED` connection tracking, the host can freely initiate outbound monitoring probes (SNMP, ICMP, NTP) and receive traffic, maintaining full visibility of the network while remaining entirely invisible to unauthorized inbound scans.
+4. **Human-Verified Discovery (Zero Blind Exposure)**
+   Blindly auto-whitelisting every socket reported by `ss` risks accidentally exposing internal databases (Redis, Postgres, MySQL). Instead, `do-stealth.sh init` inspects your host (SSH ports, gateways, Docker subnets, listening sockets) and generates a human-readable config file with **only SSH pre-enabled** and all other discovered sockets listed as comments for deliberate review.
 
-## The 4-Phase Execution Pipeline
+---
 
-Do-Stealth logic is executed strictly sequentially in the firewall tables:
+## Packet Evaluation Pipeline (`table inet do_stealth`)
 
-*   **Phase 1: Dynamic Discovery**
-    The script probes the OS context to identify active critical services (e.g., SSH, Zabbix), and explicitly extracts the Default Gateway and DHCP Server IPs from the network configuration.
-*   **Phase 2: Base Immunity**
-    Secures survival baselines. Allows loopback (`lo`) and all stateful return traffic (`ESTABLISHED, RELATED`). Explicitly drops global inbound ICMP to prevent ping sweeps.
-*   **Phase 3: Absolute Whitelist**
-    Injects the ports and IPs discovered in Phase 1. Grants exclusive ICMP (Ping) access strictly to the Gateway and DHCP server to maintain infrastructure health. Beyond this point, no cross-subnet or intra-subnet traffic is trusted.
-*   **Phase 4: Full-Port Blackhole Trap**
-    The net. Any TCP SYN packet that survives the first three phases is explicitly unsolicited. The source IP is immediately logged into the kernel's hash table and dropped. A timeout counter is refreshed upon every subsequent packet.
+Rules in `chain input` (`policy drop`) execute strictly in this order:
 
-## Proof of Concept (Core Logic)
+| Phase | Rule Logic | Purpose |
+| :--- | :--- | :--- |
+| **1. Base Immunity** | `lo`, `ct state established,related`, drop `invalid` | Preserves local IPC, outbound return traffic, and existing SSH sessions. |
+| **2. Infrastructure** | IPv6 NDP/PMTUD (`hoplimit 255`), optional DHCPv4/v6 | Keeps IPv6 neighbor discovery and cloud VPS DHCP leases alive. |
+| **3. Absolute Whitelist** | `TRUSTED_INTERFACES`, `@trusted_v4`, `@trusted_v6` | Admin jump hosts, VPN tunnels (`tailscale0`, `wg0`), and gateways bypass the trap completely. |
+| **4. Blacklist Drop** | `@blacklist_v4` / `@blacklist_v6` (`update` + `drop`) | **Evaluated BEFORE business ports!** Trapped IPs are dropped and their ban timer refreshes on every packet. |
+| **5. Business Ports** | `@allowed_tcp_ports`, `@allowed_udp_ports` | Explicitly allowed public ports (e.g., SSH, 80, 443, WireGuard). |
+| **6. Stealth Trap** | Unsolicited TCP `SYN` (and optional ICMP Echo) -> `add @blacklist` + `drop` | First unauthorized probe immediately bans the source IP in kernel memory. |
+| **7. Silent Catch-All** | `drop` | Silently drops UDP scans, FIN/NULL/XMAS scans, and ping sweeps (zero `RST` / `ICMP unreachable` leaks). |
 
+If `ENABLE_FORWARD_SYNC=true`, a lightweight `chain forward` (`priority -10; policy accept`) checks the **same** `@blacklist_v4` / `@blacklist_v6` sets so any scanner caught on the host is immediately blocked from reaching published Docker containers as well.
+
+---
+
+## Quick Start (Safe VPS Deployment)
+
+### Prerequisites
+- Linux kernel with `nftables` (`nft` installed, e.g., `sudo apt install nftables`).
+- Root / `sudo` access.
+- **Recommended**: Keep your VPS provider's out-of-band web console (VNC/serial) accessible during your first deployment, just as good operational hygiene.
+
+### Step 1: Clone & Generate Config
 ```bash
-# 1. Base Immunity
-iptables -A INPUT -i lo -j ACCEPT
-iptables -A INPUT -m state --state ESTABLISHED,RELATED -j ACCEPT
+git clone https://github.com/starcloudhua/Do-Stealth.git
+cd Do-Stealth
+chmod +x do-stealth.sh
 
-# 2. Dynamic Whitelist (e.g., auto-discovered business ports)
-iptables -A INPUT -s $GATEWAY_IP -p icmp -j ACCEPT
-iptables -A INPUT -s $DHCP_IP -p icmp -j ACCEPT
-iptables -A INPUT -p tcp -m multiport --dports $AUTO_DISCOVERED_PORTS -j ACCEPT
-
-# 3. Trap Execution & Blackhole
-iptables -A INPUT -m recent --name do_stealth --update --seconds 3600 -j DROP
-iptables -A INPUT -p tcp --syn -m recent --name do_stealth --set -j DROP
-
-# 4. Catch-all Drop (Enforce absolute stealth for UDP/ICMP and unknown traffic)
-iptables -A INPUT -j DROP
+sudo ./do-stealth.sh init
 ```
 
-## Operations & Troubleshooting
-
-Do-Stealth uses the kernel's `xt_recent` module to track and block malicious IPs in memory. You can monitor and interact with this trap mechanism directly via the `/proc` filesystem. 
-
-> **Note:** All the following commands must be executed as `root`.
-
-**1. View Trapped IPs & Drop Logs**
-Check the current blacklist, including the trapped IPs and their packet hit counts:
+### Step 2: Review `/etc/do-stealth/do-stealth.conf`
 ```bash
-cat /proc/net/xt_recent/do_stealth
+sudo nano /etc/do-stealth/do-stealth.conf
+```
+- Verify `HOST_TCP_PORTS` includes your SSH port and any public ports you actually need (e.g., `"22,80,443"`).
+- Optionally add your static admin IP or VPN interface (`"tailscale0"`, `"wg0"`) to `TRUSTED_IPV4` / `TRUSTED_INTERFACES`.
+- Keep `BAN_TIME=300` (5 minutes) and `TRAP_ICMP=false` during initial testing; raise `BAN_TIME=3600` once verified.
+
+### Step 3: Dry-Run & Anti-Lockout Verification
+```bash
+sudo ./do-stealth.sh check
+```
+This validates your config, checks that your active SSH port is protected, verifies kernel compilation via `nft -c -f`, and prints the exact ruleset without touching the live firewall.
+
+### Step 4: Apply in Safe Mode (Auto-Rollback)
+```bash
+sudo ./do-stealth.sh apply
+```
+1. A **SIGHUP-proof watchdog** (`systemd-run` timer or detached `setsid` fallback) is armed for 60 seconds.
+2. `table inet do_stealth` is loaded atomically.
+3. **CRITICAL**: Keep your current terminal open and **open a SECOND SSH terminal** to confirm you can establish a brand-new SSH login!
+4. Press `y` in the first terminal to lock the rules in. If you lose connectivity or don't confirm, the watchdog automatically deletes `table inet do_stealth` after 60 seconds.
+
+### Step 5: Monitor & Persist (Optional)
+```bash
+# View hit counters and currently trapped IPs with remaining ban TTLs
+sudo ./do-stealth.sh status
+
+# Once verified, enable boot persistence via systemd
+sudo ./do-stealth.sh persist
 ```
 
-**2. Remove a Specific IP (Unban)**
-If a legitimate IP accidentally triggers the trap, you can manually remove it from the blacklist:
+---
+
+## CLI Operations Reference
 
 ```bash
-echo -<IP_ADDRESS> > /proc/net/xt_recent/do_stealth
-# Example: echo -192.168.1.100 > /proc/net/xt_recent/do_stealth
+sudo ./do-stealth.sh init             # Inspect host & generate /etc/do-stealth/do-stealth.conf
+./do-stealth.sh render -c <file>      # Render nftables ruleset to stdout (no root required)
+sudo ./do-stealth.sh check            # Kernel syntax dry-run (nft -c -f) + SSH guard check
+sudo ./do-stealth.sh apply            # Apply with 60s SIGHUP-proof rollback watchdog
+sudo ./do-stealth.sh apply --dry-run  # Validate & preview without applying
+sudo ./do-stealth.sh status           # Show drop/trap counters and banned IPs + remaining TTL
+sudo ./do-stealth.sh unban 1.2.3.4    # Immediately unban an IPv4 or IPv6 address
+sudo ./do-stealth.sh ban 1.2.3.4      # Manually ban an IPv4 or IPv6 address
+sudo ./do-stealth.sh flush            # Clear all banned IPs while keeping firewall active
+sudo ./do-stealth.sh disable          # Non-destructively remove table inet do_stealth
+sudo ./do-stealth.sh persist          # Save ruleset & enable systemd boot service
+sudo ./do-stealth.sh unpersist        # Disable & remove systemd boot service
 ```
 
-**3. Flush the Entire Blacklist**
-To clear all trapped IPs from memory instantly:
+---
 
-```bash
-echo / > /proc/net/xt_recent/do_stealth
-```
+## Threat Model & Important Caveats
 
+Do-Stealth is **opinionated and aggressive by design**. Understand its boundaries before deploying:
 
-## Project Status & Disclaimer
+- **Best suited for**: Personal VPS instances, homelabs, bastion hosts, Docker hosts, and internal servers defending against automated port scanners and lateral movement.
+- **Not ideal for**: High-traffic public gateways serving many legitimate users behind shared NAT / CGNAT if those users might accidentally probe closed ports (one bad client behind a shared NAT IP will ban the entire NAT IP for `BAN_TIME`).
+- **Spoofed-SYN Risk**: Because trapping occurs on the first TCP `SYN` (before the 3-way handshake completes), an attacker capable of IP source spoofing (e.g., on an unprotected LAN) could forge a `SYN` from a legitimate IP to trigger a temporary ban against it. Mitigate this by adding critical admin/monitoring/gateway IPs to `TRUSTED_IPV4`/`TRUSTED_IPV6` (or accessing management ports over a trusted VPN interface like WireGuard/Tailscale).
+- **ICMP Ping Trapping (`TRAP_ICMP`)**: Disabled by default (`false`). Pings are still silently dropped for stealth, but an accidental `ping` from your own un-whitelisted machine will not lock you out of SSH. Enable `TRAP_ICMP=true` only if you want Ping probes to trigger IP bans.
+- **Docker Container-Only Scans**: `chain forward` blocks any IP that was trapped on host `INPUT`. If a scanner *only* probes ports directly published by Docker containers (without touching closed host ports), traffic traverses `FORWARD` directly and will not hit `INPUT`'s trap rules.
 
-**[WIP] Proof of Concept Phase**
+---
 
-The core `iptables` logic outlined above represents the architectural foundation. A fully automated, dynamic self-discovery Bash script (`do-stealth.sh`) is currently under development and pending sandbox validation. 
+## License
 
-*Warning: This architecture is highly aggressive. Do not deploy these raw rules directly into production or remote environments without manual validation and a fallback mechanism, as it may result in permanent lockouts.*
-
-
-
+MIT License — see [LICENSE](LICENSE).

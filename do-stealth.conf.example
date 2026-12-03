@@ -1,0 +1,94 @@
+# ==============================================================================
+# Do-Stealth v2.0 Configuration File
+# ==============================================================================
+# Copy this file to /etc/do-stealth/do-stealth.conf (or run: sudo ./do-stealth.sh init)
+# and review EVERY value before running `sudo ./do-stealth.sh apply`.
+#
+# WARNING: Never blindly expose internal service ports (databases, Redis, etc.).
+# Only list ports that must accept unsolicited inbound connections.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Absolute Whitelist (Trusted IPs / CIDRs — bypass blacklist & trap)
+# ------------------------------------------------------------------------------
+# Add your static admin/bastion IPs, gateway, monitoring servers, VPN subnets,
+# or Docker bridge subnets here. Both single IPs and CIDRs are supported.
+# Leave empty () if you don't have fixed trusted IPs.
+TRUSTED_IPV4=(
+    # "203.0.113.10/32"   # Example: Admin jump host / static home IP
+    # "172.17.0.0/16"     # Example: Default Docker bridge subnet
+)
+
+TRUSTED_IPV6=(
+    # "2001:db8::1/128"   # Example: Admin IPv6 address
+)
+
+# Trusted network interfaces for HOST INPUT (e.g., VPN tunnels like tailscale0, wg0).
+# Packets arriving on these interfaces bypass the trap and blacklist on INPUT.
+# Wildcards like "wg*" are supported. Leave empty () for maximum strictness.
+TRUSTED_INTERFACES=(
+    # "tailscale0"
+    # "wg0"
+)
+
+# ------------------------------------------------------------------------------
+# 2. Allowed Public Host Ports (Comma-separated ports or ranges, e.g. "22,80,443,8000-8010")
+# ------------------------------------------------------------------------------
+# IMPORTANT: Your SSH port MUST be listed here (unless your admin IP is in TRUSTED_IPV4/6)!
+HOST_TCP_PORTS="22"
+
+# Allowed inbound UDP ports (e.g., "51820" for WireGuard, "443" for HTTP/3 QUIC).
+# Leave empty "" if no public UDP services are hosted.
+HOST_UDP_PORTS=""
+
+# ------------------------------------------------------------------------------
+# 3. Trap & Ban Policy
+# ------------------------------------------------------------------------------
+# Duration (in seconds) a trapped IP stays banned. Every subsequent packet from
+# a banned IP refreshes this timer.
+# Tip: Use 300 (5 min) when testing on a new VPS, then raise to 3600 (1 hour).
+BAN_TIME=3600
+
+# Maximum number of IPs stored in each kernel blacklist set (IPv4 & IPv6 separately).
+# Unlike legacy xt_recent (default 100), nftables handles 65535+ with O(1) lookup.
+BLACKLIST_MAX_SIZE=65535
+
+# Trap unsolicited TCP SYN packets hitting non-whitelisted ports (core feature).
+TRAP_TCP_SYN=true
+
+# Trap unsolicited ICMP/ICMPv6 Echo Requests (Ping)?
+# Default: false (Ping is silently DROPPED for stealth, without banning the IP).
+# Setting this to true is more aggressive, but an accidental ping from your own
+# un-whitelisted IP will ban you for BAN_TIME!
+TRAP_ICMP=false
+
+# Optional: Rate-limited kernel logging when an IP triggers the trap.
+# Useful during initial VPS testing (check with: journalctl -k | grep Do-Stealth).
+LOG_TRAPS=false
+
+# ------------------------------------------------------------------------------
+# 4. Infrastructure & Container Compatibility
+# ------------------------------------------------------------------------------
+# Allow DHCPv4 (UDP 67->68) and DHCPv6 (UDP 547->546) client replies so cloud
+# VPS instances can renew IP leases safely.
+ALLOW_DHCP=true
+
+# Synchronize blacklist to the FORWARD hook (priority -10, policy accept).
+# If an attacker triggers the trap on a host port, they are ALSO blocked from
+# reaching published Docker containers or routed workloads.
+# Harmless on non-Docker hosts (uses policy accept so normal routing is untouched).
+ENABLE_FORWARD_SYNC=true
+
+# Interfaces allowed to originate outbound forwarded traffic (containers / bridges).
+FORWARD_TRUSTED_INTERFACES=(
+    "docker*"
+    "br-*"
+    "veth*"
+)
+
+# ------------------------------------------------------------------------------
+# 5. Safe Mode (Anti-Lockout Rollback)
+# ------------------------------------------------------------------------------
+# Seconds to wait for confirmation during `apply` before automatically deleting
+# the `inet do_stealth` table via a SIGHUP-proof watchdog timer.
+ROLLBACK_TIMEOUT=60

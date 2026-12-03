@@ -513,8 +513,8 @@ EOF
         ip6 saddr @trusted_v6 accept
 
         # 4. Blacklist Enforcement (Evaluated BEFORE business ports; refreshes ban TTL)
-        ip saddr @blacklist_v4 update @blacklist_v4 { ip saddr } counter comment "blacklist-drop-v4" drop
-        ip6 saddr @blacklist_v6 update @blacklist_v6 { ip6 saddr } counter comment "blacklist-drop-v6" drop
+        ip saddr @blacklist_v4 update @blacklist_v4 { ip saddr } counter drop comment "blacklist-drop-v4"
+        ip6 saddr @blacklist_v6 update @blacklist_v6 { ip6 saddr } counter drop comment "blacklist-drop-v6"
 
         # 5. Allowed Host Business Ports
 EOF
@@ -537,8 +537,8 @@ EOF
 EOF
         fi
         cat <<EOF
-        meta nfproto ipv4 tcp flags & (fin|syn|rst|ack) == syn add @blacklist_v4 { ip saddr } counter comment "trap-tcp-syn-v4" drop
-        meta nfproto ipv6 tcp flags & (fin|syn|rst|ack) == syn add @blacklist_v6 { ip6 saddr } counter comment "trap-tcp-syn-v6" drop
+        meta nfproto ipv4 tcp flags & (fin|syn|rst|ack) == syn add @blacklist_v4 { ip saddr } counter drop comment "trap-tcp-syn-v4"
+        meta nfproto ipv6 tcp flags & (fin|syn|rst|ack) == syn add @blacklist_v6 { ip6 saddr } counter drop comment "trap-tcp-syn-v6"
 EOF
     fi
 
@@ -550,15 +550,15 @@ EOF
 EOF
         fi
         cat <<EOF
-        icmp type echo-request add @blacklist_v4 { ip saddr } counter comment "trap-icmp-v4" drop
-        icmpv6 type echo-request add @blacklist_v6 { ip6 saddr } counter comment "trap-icmp-v6" drop
+        icmp type echo-request add @blacklist_v4 { ip saddr } counter drop comment "trap-icmp-v4"
+        icmpv6 type echo-request add @blacklist_v6 { ip6 saddr } counter drop comment "trap-icmp-v6"
 EOF
     fi
 
     cat <<EOF
 
         # 7. Catch-all Silent Drop (UDP probes, Ping sweeps, FIN/NULL/XMAS scans)
-        counter comment "stealth-drop-other" drop
+        counter drop comment "stealth-drop-other"
     }
 EOF
 
@@ -585,8 +585,8 @@ EOF
         ip saddr @trusted_v4 accept
         ip6 saddr @trusted_v6 accept
 
-        ip saddr @blacklist_v4 update @blacklist_v4 { ip saddr } counter comment "forward-blacklist-drop-v4" drop
-        ip6 saddr @blacklist_v6 update @blacklist_v6 { ip6 saddr } counter comment "forward-blacklist-drop-v6" drop
+        ip saddr @blacklist_v4 update @blacklist_v4 { ip saddr } counter drop comment "forward-blacklist-drop-v4"
+        ip6 saddr @blacklist_v6 update @blacklist_v6 { ip6 saddr } counter drop comment "forward-blacklist-drop-v6"
     }
 EOF
     fi

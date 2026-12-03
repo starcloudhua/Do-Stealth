@@ -34,9 +34,9 @@ Rules in `chain input` (`policy drop`) execute strictly in this order:
 
 | Phase | Rule Logic | Purpose |
 | :--- | :--- | :--- |
-| **1. Base Immunity** | `lo`, `ct state established,related`, drop `invalid` | Preserves local IPC, outbound return traffic, and existing SSH sessions. |
+| **1. Base Immunity** | `lo`, `TRUSTED_INTERFACES`, `ct state established,related`, drop `invalid` | Preserves local IPC, VPN/mesh tunnels (`awg*`/`wg*`/`tailscale0`, evaluated before `invalid` for asymmetric routing like `babeld`), and existing SSH sessions. |
 | **2. Infrastructure** | IPv6 NDP/PMTUD (`hoplimit 255`), optional DHCPv4/v6 | Keeps IPv6 neighbor discovery and cloud VPS DHCP leases alive. |
-| **3. Absolute Whitelist** | `TRUSTED_INTERFACES`, `@trusted_v4`, `@trusted_v6` | Admin jump hosts, VPN tunnels (`tailscale0`, `wg0`), and gateways bypass the trap completely. |
+| **3. Absolute IP Whitelist** | `@trusted_v4`, `@trusted_v6` | Admin jump hosts, monitoring servers, and gateways bypass the trap completely. |
 | **4. Blacklist Drop** | `@blacklist_v4` / `@blacklist_v6` (`update` + `drop`) | **Evaluated BEFORE business ports!** Trapped IPs are dropped and their ban timer refreshes on every packet. |
 | **5. Business Ports** | `@allowed_tcp_ports`, `@allowed_udp_ports` | Explicitly allowed public ports (e.g., SSH, 80, 443, WireGuard). |
 | **6. Stealth Trap** | Unsolicited TCP `SYN` (and optional ICMP Echo) -> `add @blacklist` + `drop` | First unauthorized probe immediately bans the source IP in kernel memory. |

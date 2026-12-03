@@ -479,8 +479,15 @@ EOF
     chain input {
         type filter hook input priority filter; policy drop;
 
-        # 1. Base Immunity: Loopback & One-Way Stateful Return Traffic
+        # 1. Base Immunity: Loopback, Trusted Tunnel Interfaces & Stateful Return Traffic
+        #    Trusted interfaces are evaluated BEFORE 'ct state invalid' so asymmetric
+        #    routing over mesh VPNs (e.g. AmneziaWG/WireGuard + babeld) is never dropped.
         iifname "lo" accept
+EOF
+    for item in "${TRUSTED_INTERFACES[@]+"${TRUSTED_INTERFACES[@]}"}"; do
+        echo "        iifname \"${item}\" accept"
+    done
+    cat <<EOF
         ct state established,related accept
         ct state invalid counter drop
 
@@ -498,12 +505,7 @@ EOF
 
     cat <<EOF
 
-        # 3. Absolute Whitelist (Bypasses blacklist and trap completely)
-EOF
-    for item in "${TRUSTED_INTERFACES[@]+"${TRUSTED_INTERFACES[@]}"}"; do
-        echo "        iifname \"${item}\" accept"
-    done
-    cat <<EOF
+        # 3. Absolute IP Whitelist (Bypasses blacklist and trap completely)
         ip saddr @trusted_v4 accept
         ip6 saddr @trusted_v6 accept
 
@@ -627,12 +629,17 @@ cmd_init() {
     gw_v4="$(ip -4 route show default 2>/dev/null | awk '/default/ {print $3; exit}' || true)"
     gw_v6="$(ip -6 route show default 2>/dev/null | awk '/default/ {print $3; exit}' || true)"
 
-    # Detect Docker subnets
+    # Detect Docker subnets and VPN tunnel interfaces (for review comments)
     local -a docker_subnets=()
+    local -a vpn_ifaces=()
     if command -v ip >/dev/null 2>&1; then
         while IFS= read -r cidr; do
             [[ -n "${cidr}" ]] && docker_subnets+=("${cidr}")
         done < <(ip -4 -o addr show 2>/dev/null | awk '$2 ~ /^(docker|br-)/ {print $4}' || true)
+
+        while IFS= read -r iface; do
+            [[ -n "${iface}" ]] && vpn_ifaces+=("${iface}")
+        done < <(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | awk -F'@' '{print $1}' | grep -E '^(awg|wg|tailscale|tun|zt)' || true)
     fi
 
     # Detect non-loopback listening TCP/UDP ports (for user review ONLY — NOT auto-exposed!)
@@ -687,8 +694,15 @@ EOF
         cat <<EOF
 )
 
-# Trusted interfaces on HOST INPUT (e.g., "tailscale0", "wg0")
+# Trusted interfaces on HOST INPUT & FORWARD (e.g., "awg*", "wg*", "tailscale0")
+# Evaluated BEFORE 'ct state invalid' for full compatibility with mesh routing (e.g. babeld).
 TRUSTED_INTERFACES=(
+EOF
+        local vif
+        for vif in "${vpn_ifaces[@]+"${vpn_ifaces[@]}"}"; do
+            echo "    # \"${vif}\"   # Detected VPN/tunnel interface (uncomment to trust inner traffic & babeld)"
+        done
+        cat <<EOF
 )
 
 # 2. Allowed Public Host Ports (Comma-separated ports or ranges, e.g. "22,80,443")

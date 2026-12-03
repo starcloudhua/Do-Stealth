@@ -23,12 +23,14 @@ TRUSTED_IPV6=(
     # "2001:db8::1/128"   # Example: Admin IPv6 address
 )
 
-# Trusted network interfaces for HOST INPUT (e.g., VPN tunnels like tailscale0, wg0).
-# Packets arriving on these interfaces bypass the trap and blacklist on INPUT.
-# Wildcards like "wg*" are supported. Leave empty () for maximum strictness.
+# Trusted network interfaces for HOST INPUT & FORWARD (e.g., VPN tunnels like awg*, wg*, tailscale0).
+# Packets arriving on these interfaces bypass `ct state invalid`, blacklist, and trap —
+# ensuring asymmetric mesh routing (such as AmneziaWG + babeld) works seamlessly.
+# Wildcards like "awg*" or "wg*" are supported. Leave empty () for maximum strictness.
 TRUSTED_INTERFACES=(
+    # "awg*"
+    # "wg*"
     # "tailscale0"
-    # "wg0"
 )
 
 # ------------------------------------------------------------------------------

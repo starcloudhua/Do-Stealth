@@ -477,7 +477,10 @@ EOF
     # Host INPUT Chain (Zero-Trust Stealth Blackbox)
     # ==========================================================================
     chain input {
-        type filter hook input priority filter; policy drop;
+        # Priority -10 runs AFTER conntrack (-200) and PREROUTING dstnat (-100),
+        # and BEFORE existing iptables/UFW filter chains (0) so closed-port scans
+        # are trapped even when an existing INPUT DROP firewall is present.
+        type filter hook input priority -10; policy drop;
 
         # 1. Base Immunity: Loopback, Trusted Tunnel Interfaces & Stateful Return Traffic
         #    Trusted interfaces are evaluated BEFORE 'ct state invalid' so asymmetric

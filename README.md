@@ -30,7 +30,7 @@
 
 ## Packet Evaluation Pipeline (`table inet do_stealth`)
 
-Rules in `chain input` (`policy drop`) execute strictly in this order:
+Rules in `chain input` (`priority -10; policy drop`, evaluated before existing `iptables`/UFW `filter` chains at priority `0`, after `PREROUTING` NAT/port-hopping) execute strictly in this order:
 
 | Phase | Rule Logic | Purpose |
 | :--- | :--- | :--- |

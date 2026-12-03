@@ -773,7 +773,7 @@ cmd_check() {
 
     local tmp_nft
     tmp_nft="$(mktemp /tmp/do-stealth-check.XXXXXX.nft)"
-    trap 'rm -f "${tmp_nft}"' RETURN
+    trap 'rm -f "${tmp_nft:-}"; trap - RETURN' RETURN
 
     render_ruleset > "${tmp_nft}"
 
@@ -781,6 +781,7 @@ cmd_check() {
     if "${nft_bin}" -c -f "${tmp_nft}"; then
         ok "Kernel syntax & compatibility check PASSED!"
     else
+        rm -f "${tmp_nft}"
         die "nftables validation FAILED!"
     fi
 
@@ -794,6 +795,8 @@ cmd_check() {
     echo "------------------------------------------------------------------------------"
     cat "${tmp_nft}"
     echo "------------------------------------------------------------------------------"
+    rm -f "${tmp_nft}"
+    trap - RETURN
 }
 
 # ------------------------------------------------------------------------------

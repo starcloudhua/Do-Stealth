@@ -28,6 +28,48 @@
 
 ---
 
+## Why Not Just Use a Cloud Security Group?
+
+A common question is: *"My cloud provider already offers a VPC firewall / security group—why run Do-Stealth inside the OS?"*
+
+The answer comes down to **stateless amnesia vs. cross-port adaptive trapping**:
+
+| Defense Approach | Behavior on Closed Ports | Protection for Your **Open** Ports (e.g., `443`, Custom SSH) |
+| :--- | :--- | :--- |
+| **Cloud Security Group Only** | Drops the probe and **immediately forgets the scanner**. | **None.** The same scanner continues unhindered until it hits your open `443` or high SSH port. |
+| **Strict Cloud Security Group + Do-Stealth** | Cloud drops closed ports *before* they reach the VM, **starving Do-Stealth's tripwires**. | Weakened—scanners never step on a bait port, so they stay unbanned when reaching open ports. |
+| **Do-Stealth Alone (No Outer Port Block)** | All ~65,530 non-business TCP ports act as **live tripwires**. | **Maximum.** One misstep on any closed port instantly hides your open `443` and SSH ports from that IP for `BAN_TIME` (1 hour). |
+| **Hybrid Bait-Port Strategy** *(Best of Both Worlds)* | Cloud blocks bulk noise, but **deliberately leaves 3–5 top-scanned unlistening ports open** (e.g., `22`, `23`, `3389`, `8080`) to feed Do-Stealth. | **Strong.** Bulk flood noise stays at the cloud edge, while scanners probing classic bait ports still trigger a full-host 1-hour kernel ban. |
+
+> [!TIP]
+> Think of Do-Stealth as turning your unused ports from dead space into an **active shield for your open ports**. Even if a full-port scanner sweeps high ports looking for a randomized SSH port, it is mathematically almost guaranteed to trip a closed port first and vanish into a 1-hour blackhole.
+
+---
+
+## Production Field Test (~5 Days Across 4 Linux Distros)
+
+Verified live across four production VPS instances running **Debian 11 (`nft 0.9.8`)**, **Debian 12 (`nft 1.0.6`)**, **Debian 13 (`nft 1.1.3`)**, and **Ubuntu 24.04 (`nft 1.0.9`)** with `BAN_TIME=3600`, `TRAP_TCP_SYN=true`, `TRAP_ICMP=false`, and `LOG_TRAPS=false`:
+
+| Node Profile | OS / `nftables` | Observation Window | Traps Triggered | Active IPs in RAM | Repeat Probes Blackholed | Other Silent Drops |
+| :--- | :--- | :--- | :---: | :---: | :---: | :---: |
+| **Node A** (APAC Public VPS, Dual-Stack) | Debian 12 / `v1.0.6` | ~4.7 days | 39,757 v4 + 2,577 v6 | ~474 v4 + 36 v6 | 109,528 pkts | 141,589 pkts |
+| **Node B** (US Budget VPS, No Outer FW) | Ubuntu 24.04 / `v1.0.9` | ~4.7 days | 44,117 v4 | ~541 v4 | **431,739 pkts** | 4,376 pkts |
+| **Node C** (US Residential-IP VPS)* | Debian 11 / `v0.9.8` | 10.5 hrs *(post-reboot)* | 3,508 v4 | ~481 v4 | 6,390 pkts | 461 pkts |
+| **Node D** (Cloud VM w/ VPC FW + `3389` Bait) | Debian 13 / `v1.1.3` | ~4.7 days | 1,634 v4 | ~15 v4 | 1,432 pkts | 2,124 pkts |
+| **4-Node Total** | **4 Distros** | — | **91,593** | **~1,547** | **549,089 pkts** | **148,550 pkts** |
+
+<sub>*Node C experienced an unplanned hypervisor hard-reboot during the test; `do-stealth.service` recovered automatically on boot with zero manual intervention or lockouts.</sub>
+
+**Key Takeaways from Real-World Data:**
+- **~789,000+ malicious/probe packets silently dropped** with **0 bytes of disk logs** and **0 user-space daemons**.
+- **Self-stabilizing kernel RAM**: Despite 91k+ trap events, automatic 1-hour TTL expiration keeps each public node's active set steady at **~470–540 IPs (< 100 KB RAM)**.
+- **Why legacy `xt_recent` (100-IP default limit) is obsolete**: On public VPSes, 100 distinct scanners arrive within **6–15 minutes**; `nftables` dynamic sets (`size 65535`) absorb bursts effortlessly.
+- **High repeat-scan suppression**: On noisy budget VPS ranges (Node B), each trapped scanner attempted **~9.8 follow-up probes** on average—all swallowed silently before ever reaching open services.
+- **IPv6 is actively scanned too**: Node A trapped **2,577 IPv6 TCP scans** in under 5 days, validating the unified `inet` dual-stack design.
+- **Even a single bait port works**: Behind a strict cloud VPC firewall (Node D), leaving just one unlistening bait port (`3389`) open still caught **1,634** scanners and blocked **1,432** follow-up probes.
+
+---
+
 ## Packet Evaluation Pipeline (`table inet do_stealth`)
 
 Rules in `chain input` (`priority -10; policy drop`, evaluated before existing `iptables`/UFW `filter` chains at priority `0`, after `PREROUTING` NAT/port-hopping) execute strictly in this order:
@@ -123,6 +165,8 @@ Do-Stealth is **opinionated and aggressive by design**. Understand its boundarie
 - **Not ideal for**: High-traffic public gateways serving many legitimate users behind shared NAT / CGNAT if those users might accidentally probe closed ports (one bad client behind a shared NAT IP will ban the entire NAT IP for `BAN_TIME`).
 - **Spoofed-SYN Risk**: Because trapping occurs on the first TCP `SYN` (before the 3-way handshake completes), an attacker capable of IP source spoofing (e.g., on an unprotected LAN) could forge a `SYN` from a legitimate IP to trigger a temporary ban against it. Mitigate this by adding critical admin/monitoring/gateway IPs to `TRUSTED_IPV4`/`TRUSTED_IPV6` (or accessing management ports over a trusted VPN interface like WireGuard/Tailscale).
 - **ICMP Ping Trapping (`TRAP_ICMP`)**: Disabled by default (`false`). Pings are still silently dropped for stealth, but an accidental `ping` from your own un-whitelisted machine will not lock you out of SSH. Enable `TRAP_ICMP=true` only if you want Ping probes to trigger IP bans.
+- **Why Unsolicited UDP Is Dropped Instead of Trapped**: Unlike TCP `SYN`, UDP is connectionless and frequently sees stray/late internet packets as well as wide port-hopping ranges (e.g., WireGuard/AmneziaWG/Hysteria2). Silently dropping un-whitelisted UDP ports (`policy drop`, suppressing `ICMP Port Unreachable`) already achieves full stealth against `nmap -sU` without risking self-lockout.
+- **NAT / Port-Hopping Ordering (`PREROUTING` -> `INPUT`)**: Because `chain input` runs at `priority -10` *after* `PREROUTING` `dstnat` (`-100`), UDP port-hopping rules (e.g., `REDIRECT` `20000:60000 -> 443`) rewrite the destination port before Do-Stealth evaluates the packet—so you only need to whitelist the real backend listen port in `HOST_UDP_PORTS`.
 - **Docker Container-Only Scans**: `chain forward` blocks any IP that was trapped on host `INPUT`. If a scanner *only* probes ports directly published by Docker containers (without touching closed host ports), traffic traverses `FORWARD` directly and will not hit `INPUT`'s trap rules.
 
 ---
